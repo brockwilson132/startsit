@@ -42,6 +42,8 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Status rules still pass (if not, the live site keeps its last good version)
         run: python tests/test_status.py
+      - name: Playoff race scenarios still pass
+        run: node tests/test_playoffs.js
       - run: python pipeline.py
       - run: python build_site.py
       - id: check
