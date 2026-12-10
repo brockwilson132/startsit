@@ -173,6 +173,20 @@ main{max-width:600px;margin:0 auto;padding:4px 16px calc(96px + var(--bot))}
 .lu-v{text-align:right;font:800 18px var(--display);font-variant-numeric:tabular-nums;display:flex;align-items:center;justify-content:flex-end;gap:4px}
 .lu-v .ic{width:13px;height:13px;color:var(--faint)}
 .lu-row.moved{background:color-mix(in srgb,var(--up-bg) 60%,transparent)}
+/* playoff race */
+.po-me{margin-top:14px}
+.po-row{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:center;width:100%;text-align:left;border:0;border-top:1px solid var(--line);background:var(--surface);color:var(--ink);padding:10px 14px 10px 10px;font:inherit}
+.po .po-row:first-child{border-top:0}
+.po-row.me{background:color-mix(in srgb,var(--yellow) 14%,var(--surface))}
+.po-seed{font:800 17px var(--display);color:var(--muted);text-align:center;font-variant-numeric:tabular-nums}
+.po-t{min-width:0}.po-t b{display:block;font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.po-t small{display:block;color:var(--muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.po-pct{font:800 19px var(--display);font-variant-numeric:tabular-nums;min-width:48px;text-align:right}
+.po-pct.ok{color:var(--up)}.po-pct.out{color:var(--faint)}
+.po-cut{border-top:2px dashed var(--line-2);position:relative;height:0}
+.po-cut span{position:absolute;right:12px;top:-9px;background:var(--surface);padding:0 6px;font:700 11px var(--body);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.po-x{padding:2px 14px 12px 48px;background:var(--surface);font-size:13.5px;line-height:1.45}
+.po-x p{margin:4px 0}.po-x .ok{color:var(--up);font-weight:600}.po-x .bad{color:var(--down);font-weight:600}
 .lu-row.moved .lu-s{background:var(--up);color:#fff}
 .lu-row.bench .lu-v{color:var(--muted);font-size:16px}
 .pv{margin-top:14px;text-align:left;border-top:1px solid var(--line);padding-top:14px}
@@ -1717,7 +1731,7 @@ let AUTH=store.get('ss_espn_auth',null);   // {s2, swid}
 const cleanS2=s=>String(s||'').replace(/^["'\s]+|["'\s]+$/g,'').replace(/^espn_s2=/i,'').replace(/[^A-Za-z0-9%+/=._-]/g,'');
 const cleanSwid=s=>{const m=String(s||'').match(/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/);return m?`{${m[0]}}`:''};
 async function fetchLeague(id){
-  const q=`view=mTeam&view=mRoster&view=mSettings`;
+  const q=`view=mTeam&view=mRoster&view=mSettings&view=mMatchupScore`;
   const direct=`https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/${M.season}/segments/0/leagues/${id}?${q}`;
   const relayU=`${RELAY}/?season=${M.season}&league=${id}&${q}`;
   let r, viaRelay=!!(AUTH&&RELAY);
@@ -1737,9 +1751,16 @@ function parseLeague(j){
   const s=j.settings||{}, rs=s.rosterSettings||{}, sc=s.scoringSettings||{};
   const rec=(sc.scoringItems||[]).find(x=>x.statId===53), pr=rec?rec.points:0;
   const members=Object.fromEntries((j.members||[]).map(m=>[m.id,(m.firstName?`${m.firstName} ${m.lastName||''}`:m.displayName||'').trim()]));
+  const ss=s.scheduleSettings||{}, regEnd=+ss.matchupPeriodCount||0;
   return {name:s.name||'Your league',fmt:pr>=1?'proj':pr>=.5?'half':'std',
+    // playoff race: regular-season schedule, how many make it, and how ties are broken
+    po:{spots:+ss.playoffTeamCount||0,rule:/H2H/i.test(ss.playoffSeedingRule||'')?'h2h':'pf',regEnd,periods:ss.matchupPeriods||{}},
+    sched:(j.schedule||[]).filter(g=>g.home&&g.away&&(!regEnd||g.matchupPeriodId<=regEnd)&&(!g.playoffTierType||g.playoffTierType==='NONE'))
+      .map(g=>({p:g.matchupPeriodId,a:g.home.teamId,b:g.away.teamId,w:g.winner||'UNDECIDED',
+        sa:+(g.home.totalPointsLive??g.home.totalPoints)||0,sb:+(g.away.totalPointsLive??g.away.totalPoints)||0})),
     slots:Object.entries(rs.lineupSlotCounts||{}).map(([k,v])=>[+k,+v]).filter(([k,v])=>v>0&&SLOT_OK[k]),
     teams:(j.teams||[]).map(t=>({id:t.id,name:(t.name||`${t.location||''} ${t.nickname||''}`).trim()||t.abbrev||('Team '+t.id),abbrev:t.abbrev||'',
+      seed:t.playoffSeed||null,
       owner:members[(t.owners||[])[0]]||'',
       roster:((t.roster||{}).entries||[]).map(e=>{const pl=(e.playerPoolEntry||{}).player||{};
         return {espn:e.playerId,slot:e.lineupSlotId,name:pl.fullName||'',pos:ESPN_POS[pl.defaultPositionId]||'',pro:ESPN_PRO[pl.proTeamId]||''}})}))}}
@@ -1820,6 +1841,155 @@ function moves(){
     if(p.qb&&p.qb_adj&&Math.abs(p.qb_adj)>=.5)out.push({kind:'qb',score:4,icon:'throw',title:`${short(x.name)}: ${p.qb.new} at QB`,sub:`${p.qb_adj>0?'+':''}${fmt(p.qb_adj*scale(p))} pts vs with ${p.qb.old}`,act:{type:'open',id:p.id},tone:p.qb_adj>0?'up':'bad'})});
   return out.sort((a,b)=>b.score-a.score)}
 
+/* ---------- playoff race ----------
+   Sleeper-style playoff picture for the connected league: who has clinched or been eliminated, what each team
+   needs this week, and playoff odds from simulating every remaining regular-season matchup with our projections.
+   poRace() is pure (plain data in, plain data out) so tests/test_playoffs.js can run it without the page. */
+const PO_IN=4, PO_UN=2, PO_OUT=1, PO_EXACT=18, PO_PF_SAFE=100;   // PF tiebreak counts as settled only with 100+ pts per week left
+function poRng(a){return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+/* I = {teams:[id], spots, byes, rule:'pf'|'h2h', played:[{a,b,sa,sb}], left:[{p,a,b,ma,va,mb,vb}], sims, seed}
+   left: remaining games with each side's projected mean (m) and variance (v) for that matchup period */
+function poRace(I){
+  const ids=I.teams, n=ids.length, ix=Object.fromEntries(ids.map((id,i)=>[id,i])), spots=Math.min(I.spots,n), byes=I.byes||0;
+  const W0=new Float64Array(n), L0=new Float64Array(n), T0=new Float64Array(n), PF0=new Float64Array(n);
+  const H0=Array.from({length:n},()=>new Float64Array(n)), N0=Array.from({length:n},()=>new Float64Array(n));
+  I.played.forEach(g=>{const a=ix[g.a],b=ix[g.b];if(a==null||b==null)return;PF0[a]+=g.sa;PF0[b]+=g.sb;
+    const r=g.w==='HOME'?1:g.w==='AWAY'?0:g.w==='TIE'?.5:g.sa>g.sb?1:g.sa<g.sb?0:.5;W0[a]+=r;W0[b]+=1-r;if(r===.5){T0[a]++;T0[b]++}else{L0[a]+=1-r;L0[b]+=r}
+    H0[a][b]+=r;H0[b][a]+=1-r;N0[a][b]++;N0[b][a]++});
+  const left=I.left.map(g=>({...g,i:ix[g.a],j:ix[g.b]})).filter(g=>g.i!=null&&g.j!=null);
+  const order=(W,PF,H,N)=>{const idx=[...Array(n).keys()].sort((a,b)=>W[b]-W[a]||PF[b]-PF[a]);
+    if(I.rule!=='h2h')return idx;
+    const out=[];for(let s=0;s<n;){let e=s;while(e<n&&W[idx[e]]===W[idx[s]])e++;const grp=idx.slice(s,e);
+      if(grp.length>1){const pct=new Map(grp.map(a=>{let w=0,c=0;grp.forEach(b=>{if(b!==a){w+=H[a][b];c+=N[a][b]}});return [a,c?w/c:.5]}));
+        grp.sort((a,b)=>pct.get(b)-pct.get(a)||PF[b]-PF[a])}
+      out.push(...grp);s=e}
+    return out};
+  // current seeds: ESPN's own when given (it knows the league's exact tiebreakers), else ours
+  const now=order(W0,PF0,H0,N0), seedNow=new Array(n);now.forEach((t,k)=>seedNow[t]=k+1);
+  if(I.seeds&&ids.every(id=>I.seeds[id]>0)&&new Set(ids.map(id=>I.seeds[id])).size===n)ids.forEach((id,t)=>seedNow[t]=I.seeds[id]);
+  const p1=left.length?Math.min(...left.map(g=>g.p)):null, periods=new Set(left.map(g=>g.p)).size;
+  const g1=left.filter(g=>g.p===p1), myG=new Array(n).fill(-1);g1.forEach((g,k)=>{myG[g.i]=k;myG[g.j]=k});
+  /* ---- odds: simulate every remaining game ---- */
+  const sims=left.length?(I.sims||10000):0, rnd=poRng(I.seed||7);
+  let spare=null;const gauss=()=>{if(spare!=null){const s=spare;spare=null;return s}let u=0,v=0;while(!u)u=rnd();v=rnd();
+    const r=Math.sqrt(-2*Math.log(u));spare=r*Math.sin(2*Math.PI*v);return r*Math.cos(2*Math.PI*v)};
+  const inC=new Float64Array(n), byeC=new Float64Array(n), seedS=new Float64Array(n), wIn=new Float64Array(n), wN=new Float64Array(n), lIn=new Float64Array(n), lN=new Float64Array(n);
+  const won=new Int8Array(n), h2h=I.rule==='h2h';
+  for(let s=0;s<sims;s++){
+    const W=W0.slice(), PF=PF0.slice(), H=h2h?H0.map(r=>r.slice()):H0, N=h2h?N0.map(r=>r.slice()):N0;won.fill(-1);
+    for(const g of left){const xa=g.ma+Math.sqrt(g.va)*gauss(), xb=g.mb+Math.sqrt(g.vb)*gauss(), r=xa>xb?1:0;
+      W[g.i]+=r;W[g.j]+=1-r;PF[g.i]+=xa;PF[g.j]+=xb;if(h2h){H[g.i][g.j]+=r;H[g.j][g.i]+=1-r;N[g.i][g.j]++;N[g.j][g.i]++}
+      if(g.p===p1){won[g.i]=r;won[g.j]=1-r}}
+    const o=order(W,PF,H,N);
+    o.forEach((t,k)=>{seedS[t]+=k+1;const ok=k<spots;if(ok)inC[t]++;if(k<byes)byeC[t]++;
+      if(won[t]===1){wN[t]++;if(ok)wIn[t]++}else if(won[t]===0){lN[t]++;if(ok)lIn[t]++}})}
+  /* ---- certainty: every win/loss combination of the remaining games (when there are few enough) ---- */
+  const exact=left.length>0&&left.length<=PO_EXACT&&spots>0&&spots<n;
+  // a tie in wins is settled only when the points-for gap can't close; head-to-head leagues are treated as unsettled
+  const settled=(u,t)=>I.rule!=='h2h'&&PF0[u]-PF0[t]>PO_PF_SAFE*periods;
+  const all=new Uint8Array(n), n1=g1.length, M1=1<<n1, agg=exact?new Uint8Array(n*M1):null;
+  if(exact){const lg=[...g1,...left.filter(g=>g.p!==p1)], W=new Float64Array(n), st=new Uint8Array(n);
+    for(let m=0,end=1<<lg.length;m<end;m++){
+      for(let t=0;t<n;t++)W[t]=W0[t];
+      for(let k=0;k<lg.length;k++){if(m>>k&1)W[lg[k].i]++;else W[lg[k].j]++}
+      for(let t=0;t<n;t++){let def=0,poss=0;
+        for(let u=0;u<n;u++){if(u===t)continue;if(W[u]>W[t])def++;else if(W[u]===W[t]){if(settled(u,t))def++;else if(!settled(t,u))poss++}}
+        const s=def>=spots?PO_OUT:def+poss<spots?PO_IN:PO_UN;all[t]|=s;agg[t*M1+(m&(M1-1))]|=s}}}
+  // fallback bound when there are too many games to list: count who can still pass or be passed
+  const gl=new Float64Array(n);left.forEach(g=>{gl[g.i]++;gl[g.j]++});
+  const res=ids.map((id,t)=>{
+    let clinched, elim;
+    if(!left.length){clinched=seedNow[t]<=spots;elim=!clinched}
+    else if(exact){clinched=all[t]===PO_IN;elim=all[t]===PO_OUT}
+    else{clinched=ids.filter((_,u)=>u!==t&&W0[u]+gl[u]>=W0[t]).length<spots;elim=ids.filter((_,u)=>u!==t&&W0[u]>W0[t]+gl[t]).length>=spots}
+    const r={id,w:W0[t]-T0[t]/2,l:L0[t],t:T0[t],pf:PF0[t],seed:seedNow[t],clinched,elim,
+      odds:sims?inC[t]/sims:clinched?1:0,bye:sims?byeC[t]/sims:null,avgSeed:sims?seedS[t]/sims:seedNow[t],
+      ifWin:wN[t]?wIn[t]/wN[t]:null,ifLoss:lN[t]?lIn[t]/lN[t]:null,opp:null,need:null};
+    if(myG[t]>=0){const g=g1[myG[t]];r.opp=ids[g.i===t?g.j:g.i]}
+    if(exact&&!clinched&&!elim&&myG[t]>=0)r.need=poNeed(t,agg.subarray(t*M1,(t+1)*M1),g1,myG[t],ids,periods===1);
+    if(clinched)r.odds=1;if(elim){r.odds=0;r.bye=0}
+    return r});
+  return {teams:res,spots,byes,rule:I.rule,exact,period:p1,periods,games:left.length,sims};
+}
+/* what one team needs this week. agg[o] = outcomes (IN/UN/OUT) reachable when this week's games go per bitmask o
+   (bit k set = home side of game k wins). Conditions name the other result that matters, e.g. "a Hawks loss". */
+function poNeed(t,agg,g1,k0,ids,last){
+  const M1=agg.length, homeMe=g1[k0].i===t;
+  const cond=(win,lits)=>{let f=0;for(let o=0;o<M1;o++){if(((o>>k0&1)===1)!==(win===homeMe))continue;
+    if(lits.every(([k,v])=>(o>>k&1)===v))f|=agg[o]}return f};
+  const lits=[];g1.forEach((g,k)=>{if(k!==k0){lits.push([k,1]);lits.push([k,0])}});
+  const find=(win,target)=>{if(cond(win,[])===target)return [[]];
+    const one=lits.filter(l=>cond(win,[l])===target).map(l=>[l]);if(one.length)return one;
+    const two=[];for(let x=0;x<lits.length&&two.length<2;x++)for(let y=x+1;y<lits.length&&two.length<2;y++){
+      if(lits[x][0]===lits[y][0])continue;if(cond(win,[lits[x],lits[y]])===target)two.push([lits[x],lits[y]])}
+    return two.length?two:null};
+  // a literal [k,v]: game k's home side wins (v=1) or loses (v=0). Report as {winner, loser} ids
+  const nm=sets=>sets&&sets.map(s=>s.map(([k,v])=>{const g=g1[k];return v?{win:ids[g.i],lose:ids[g.j]}:{win:ids[g.j],lose:ids[g.i]}}));
+  const winIn=find(true,PO_IN), lossIn=find(false,PO_IN), lossOut=find(false,PO_OUT), winOut=find(true,PO_OUT);
+  return {winIn:nm(winIn),lossIn:nm(lossIn),lossOut:nm(lossOut),winOut:nm(winOut),
+    winAlive:!(cond(true,[])&PO_OUT)&&!winIn, last}}
+/* the league's remaining schedule -> poRace input, using each team's best projected lineup week by week */
+const PO_SD=.22;   // a fantasy team's weekly score varies about 22% around its projection
+function poInput(L){
+  const po=L.po, sched=L.sched;if(!po||!po.spots||!sched||!sched.length)return null;
+  const done=g=>g.w&&g.w!=='UNDECIDED', played=sched.filter(done), rest=sched.filter(g=>!done(g));
+  const ents={}, ent=id=>ents[id]||(ents[id]=teamEntries(L.teams.find(t=>t.id===id)||{roster:[]}));
+  const wkOf=p=>{const w=po.periods&&po.periods[p];return Array.isArray(w)&&w.length?w.map(Number):[+p]};
+  // one team, one NFL week: projected points and variance. live = ESPN's score so far for this matchup
+  const week=(id,w,live)=>{
+    if(w<M.week)return {m:live,v:1};
+    if(w===M.week){const r=lineupNow(ent(id),L), open=r.starters.filter(s=>!s.lock).reduce((a,s)=>a+s.v,0);
+      // ESPN's running score covers everyone who has played; add projections for the starters still to come
+      const m=live>0?live+open:r.total;return {m,v:(PO_SD*PO_SD)*Math.max(r.total,1)*Math.max(open,0)}}
+    const i=w-M.week, r=bestLineup(ent(id),L.slots,x=>x.w&&x.w.wk&&x.w.wk[i]!=null?x.w.wk[i]*wsc(x.w):0);
+    return {m:r.total,v:(PO_SD*r.total)**2}};
+  const side=(id,g,live)=>{const ws=wkOf(g.p);let m=0,v=0;ws.forEach((w,k)=>{const x=week(id,w,k===0?live:0);m+=x.m;v+=x.v});return {m,v}};
+  const left=rest.map(g=>{const a=side(g.a,g,g.sa), b=side(g.b,g,g.sb);return {p:g.p,a:g.a,b:g.b,ma:a.m,va:a.v,mb:b.m,vb:b.v}});
+  const spots=Math.min(po.spots,L.teams.length), b2=spots>2?2**Math.ceil(Math.log2(spots))-spots:0;
+  return {teams:L.teams.map(t=>t.id),spots,byes:b2,rule:po.rule,played,left,sims:10000,seed:7,
+    seeds:Object.fromEntries(L.teams.map(t=>[t.id,t.seed]))}}
+let poCache=null;
+function poGet(){const L=LG&&LG.data;if(!L)return null;const key=[LG.id,LG.at,S,M.week,M.updated].join('|');
+  if(poCache&&poCache.key===key)return poCache.r;
+  let r=null;try{const I=poInput(L);if(I)r=poRace(I)}catch(e){console.error('playoff race',e)}
+  poCache={key,r};return r}
+const poPct=r=>r.clinched?'IN':r.elim?'OUT':r.odds>.995?'>99%':r.odds<.005?'<1%':Math.round(r.odds*100)+'%';
+/* plain-English scenarios for one team, like "Clinches with a win and a Hawks loss" */
+function poLines(r,R){
+  const tn=id=>{const t=LG.data.teams.find(x=>x.id===id);return t?t.name:'?'};
+  if(r.clinched)return [{tone:'ok',t:R.games?'Clinched a playoff spot':`Made the playoffs as the ${rkTxt(r.seed)} seed`}];
+  if(r.elim)return [{tone:'bad',t:R.games?'Eliminated from playoff contention':'Missed the playoffs'}];
+  const N=r.need, out=[];
+  const alt=(sets,f)=>sets.every(s=>s.length===1)?(sets.length===1?f(sets[0][0]):'either '+sets.slice(0,3).map(s=>f(s[0])).join(' or ')):sets[0].map(f).join(' and ');
+  const loss=x=>`a ${tn(x.lose)} loss`, win=x=>`a ${tn(x.win)} win`;
+  if(!N)return out;
+  {
+    if(N.winIn)out.push({tone:'ok',t:N.winIn[0].length?`Clinches with a win and ${alt(N.winIn,loss)}`:'Clinches with a win'});
+    else if(N.winAlive&&N.last)out.push({tone:'ok',t:'In with a win, unless it comes down to the points tiebreaker'});
+    if(N.lossIn)out.push({tone:'ok',t:`Also clinches with a loss and ${alt(N.lossIn,loss)}`});
+    if(N.lossOut)out.push({tone:'bad',t:N.lossOut[0].length?`Eliminated with a loss and ${alt(N.lossOut,win)}`:'Eliminated with a loss'});
+    if(N.winOut)out.push({tone:'bad',t:`Eliminated even with a win if there's ${alt(N.winOut,win)}`});
+    if(!out.length)out.push({tone:'',t:R.periods===1?'Needs help: it depends on other results this week':'Can’t clinch or be eliminated this week'})}
+  return out}
+function raceHtml(R,meId){
+  if(!R)return '';
+  const L=LG.data, byT=Object.fromEntries(L.teams.map(t=>[t.id,t])), done=!R.games;
+  const rows=R.teams.slice().sort((a,b)=>a.seed-b.seed);
+  const rec=r=>`${r.w}-${r.l}${r.t?'-'+r.t:''}`, pc=x=>x==null?'–':x>.995?'>99%':x<.005&&x>0?'<1%':Math.round(x*100)+'%';
+  const row=(r,k)=>{const t=byT[r.id], open=poOpen.has(r.id), ln=poLines(r,R), tone=r.clinched?'ok':r.elim?'out':'';
+    return `${k===R.spots?`<div class="po-cut"><span>Playoff line</span></div>`:''}
+    <button class="po-row${r.id===meId?' me':''}" data-po="${r.id}" aria-expanded="${open}">
+      <span class="po-seed">${k+1}</span>
+      <span class="po-t"><b>${esc(t.name)}</b><small>${rec(r)} · ${fmt(r.pf,0)} PF${ln.length&&!r.clinched&&!r.elim?' · '+esc(ln[0].t):''}</small></span>
+      <span class="po-pct ${tone}">${poPct(r)}</span></button>
+    ${open?`<div class="po-x">${ln.map(l=>`<p class="${l.tone}">${esc(l.t)}</p>`).join('')}
+      ${R.games&&!r.clinched&&!r.elim&&r.ifWin!=null?`<p class="muted">Playoff odds with a win ${pc(r.ifWin)} · with a loss ${pc(r.ifLoss)}${r.opp!=null?` (vs ${esc(byT[r.opp].name)})`:''}</p>`:''}
+      ${R.games&&R.byes&&!r.elim?`<p class="muted">First-round bye ${pc(r.bye)} · average finish ${fmt(r.avgSeed,1)} seed</p>`:''}</div>`:''}`};
+  return `<div class="sec-h" id="poSec"><h3>Playoff race</h3><small>${done?'Regular season over':`Top ${R.spots} make it${R.byes?` · top ${R.byes} get byes`:''}`}</small></div>
+    <div class="list po">${rows.map(row).join('')}</div>
+    <p class="cap" style="margin-top:8px">${done?'Final regular-season standings from ESPN.':`Odds from ${R.sims.toLocaleString()} simulations of the ${R.games} remaining matchups, using each team's best projected lineup from this app. Scenarios cover this week's results; “clinched” and “eliminated” hold however every remaining game goes.`} Ties: ${R.rule==='h2h'?'head-to-head record, then points for':'points for'}. Tap a team for details.</p>`}
+let poOpen=new Set();
+
 let lgBusy=false, lgErr=null, lgPending='';
 async function connectLeague(input){
   const id=leagueIdFrom(input);lgPending=id||String(input||'');if(!id){lgErr='Paste the league link from ESPN, or just the number after leagueId=';renderTeam();return}
@@ -1885,6 +2055,7 @@ function renderTeam(){
   const me=myTeam(), mine=teamEntries(me), mv=moves();
   const opt=lineupNow(mine,L), startIds=new Set(opt.starters.filter(s=>s.x).map(s=>s.x.espn));
   const cur=mine.filter(x=>x.slot!==20&&x.slot!==21), curPts=cur.reduce((a,x)=>a+wk(x.p),0);
+  const R=poGet(), poMe=R&&R.teams.find(r=>r.id===me.id), poL=poMe?poLines(poMe,R):[];
   const lineRow=s=>{const x=s.x;if(!x)return `<div class="lu-row empty"><span class="lu-s">${SLOT_NAME[s.slot]}</span><span class="muted">Nobody healthy</span><span></span></div>`;
     const p=x.p||x.w, moved=x.slot===20||x.slot===21;
     return `<div class="lu-row${moved?' moved':''}" data-open="${p.id}"><span class="lu-s">${SLOT_NAME[s.slot]}</span>
@@ -1894,6 +2065,7 @@ function renderTeam(){
     ${tmMenu?`<div class="tm-menu"><button id="tmSwitch">${ic('flip')}Switch team</button><button id="tmLeague">${ic('users')}Use a different league</button>
       <button id="tmLink">${ic('news')}${AUTH?'Phone setup link (includes your ESPN cookies: send only to yourself)':'Phone setup link'}</button>
       ${AUTH?`<button id="tmForget" class="danger">${ic('x')}Remove my ESPN cookies from this device</button>`:''}</div>`:''}
+    ${poMe?`<button class="mv ${poMe.clinched?'up':poMe.elim?'bad':poMe.odds>=.5?'up':'warn'} po-me" id="poJump"><span class="mv-i">${ic('flag')}</span><span class="mv-t"><b>${poMe.clinched||poMe.elim?esc(poL[0].t):`Playoff odds ${poPct(poMe)}`}</b><small>${poMe.clinched||poMe.elim?`${rkTxt(poMe.seed)} in the standings`:esc(poL.length?poL.map(l=>l.t).join('. '):`Currently ${rkTxt(poMe.seed)}`)}</small></span>${ic('flip')}</button>`:''}
     <div class="sec-h"><h3>Moves</h3><small>${mv.length?mv.length+' ideas':''}</small></div>
     ${mv.length?`<div class="moves">${mv.slice(0,8).map((m,i)=>`<button class="mv ${m.tone}" data-mv="${i}"><span class="mv-i">${ic(m.icon)}</span><span class="mv-t"><b>${esc(m.title)}</b><small>${m.sub}</small></span>${ic('flip')}</button>`).join('')}</div>`
       :`<div class="empty"><b>Nothing to change</b>Your lineup is set and no free agent beats your bench.</div>`}
@@ -1901,10 +2073,13 @@ function renderTeam(){
     <div class="list lu">${opt.starters.map(lineRow).join('')}</div>
     <div class="sec-h"><h3>Bench</h3></div>
     <div class="list lu">${mine.filter(x=>!startIds.has(x.espn)).map(x=>{const p=x.p||x.w;return p?`<div class="lu-row bench" data-open="${p.id}"><span class="lu-s">${x.slot===21?'IR':'BN'}</span><span class="lu-p">${crest(p.team,22)}<span style="min-width:0"><b>${esc(x.name||p.name)}</b><small>${p.pos}${x.w?' · '+fmt(rosT(x.w),0)+' rest of yr':''}</small></span></span><span class="lu-v">${x.p?fmt(wk(x.p)):''}</span></div>`:`<div class="lu-row bench"><span class="lu-s">BN</span><span class="lu-p"><span><b>${esc(x.name)}</b><small>Not in our data</small></span></span><span></span></div>`}).join('')}</div>
+    ${raceHtml(R,me.id)}
     <p class="cap" style="margin-top:10px">From ESPN ${LG.at?'at '+new Date(LG.at).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}):''} · <button class="linkish" id="lgRefresh">Refresh</button></p>`;
   $$('#s-team [data-mv]').forEach(b=>b.onclick=()=>doMove(mv[+b.dataset.mv]));
   $$('#s-team [data-open]').forEach(b=>b.onclick=()=>{const id=b.dataset.open;if(byId[id]){picks=[id];save();goCmp('week')}});
   $('#lgRefresh').onclick=()=>{LG.at=0;refreshLeague(true)};
+  $$('#s-team [data-po]').forEach(b=>b.onclick=()=>{const id=+b.dataset.po;poOpen.has(id)?poOpen.delete(id):poOpen.add(id);renderTeam()});
+  const pj=$('#poJump');if(pj)pj.onclick=()=>{poOpen.add(me.id);renderTeam();const s=$('#poSec');if(s)s.scrollIntoView({behavior:'smooth',block:'start'})};
   $('#lgMenu').onclick=()=>{tmMenu=!tmMenu;renderTeam()};
   if(tmMenu){$('#tmSwitch').onclick=()=>{tmMenu=false;LG.team=null;store.set('ss_league',LG);renderTeam()};
     $('#tmLeague').onclick=()=>{tmMenu=false;LG=null;store.set('ss_league',null);renderTeam()};
